@@ -344,6 +344,8 @@ function attachSnapshotListener(){
   UNSUB_SNAPSHOT = fb.onSnapshot(bizCollection(), snap=>{
     DATA.businesses = snap.docs.map(d=>({id:d.id, ...d.data()}));
     saveData();
+    // If he's mid-search, update just the results instead of rebuilding the screen (which would close the keyboard).
+    if(VIEW==='list' && document.activeElement && document.activeElement.id==='searchBox' && refreshListResults()) return;
     render();
   }, ()=>toast('Sync connection lost'));
 }
@@ -710,7 +712,7 @@ function bizLedger(list){
 /* ================= LIST ================= */
 let LIST_FILTER = 'all';
 let LIST_SEARCH = '';
-function renderList(){
+function listResultsHtml(){
   let list = DATA.businesses.filter(b=>!b.queued);
   if(LIST_FILTER==='active') list = list.filter(b=>!b.closed);
   if(LIST_FILTER==='won') list = list.filter(b=>b.closed==='won');
@@ -720,14 +722,26 @@ function renderList(){
     list = list.filter(b=> (b.businessName+' '+(b.ownerName||'')).toLowerCase().includes(q));
   }
   list.sort((a,c)=> (a.nextFollowUp||'9999').localeCompare(c.nextFollowUp||'9999'));
-
+  return list.length ? bizLedger(list) : `<div class="empty">No businesses match.</div>`;
+}
+function renderList(){
   return `
-    <input class="search" type="text" placeholder="Search businesses…" id="searchBox" value="${escapeHtml(LIST_SEARCH)}">
+    <input class="search" type="text" placeholder="Search businesses…" id="searchBox" value="${escapeHtml(LIST_SEARCH)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     <div class="filter-row">
       ${['all','active','won','lost'].map(f=>`<button class="filter-pill ${LIST_FILTER===f?'on':''}" data-filter="${f}">${f[0].toUpperCase()+f.slice(1)}</button>`).join('')}
     </div>
-    ${list.length ? bizLedger(list) : `<div class="empty">No businesses match.</div>`}
+    <div id="listResults">${listResultsHtml()}</div>
   `;
+}
+// Redraw only the results under the search box, so the box (and the phone keyboard) stays put while typing.
+function refreshListResults(){
+  const box = document.getElementById('listResults');
+  if(!box) return false;
+  box.innerHTML = listResultsHtml();
+  box.querySelectorAll('[data-open]').forEach(el=>{
+    el.addEventListener('click', ()=>{ DETAIL_ID = el.dataset.open; VIEW='detail'; render(); });
+  });
+  return true;
 }
 
 /* ================= TODAY (imported queue) ================= */
@@ -944,7 +958,7 @@ function bindViewHandlers(){
 
   if(VIEW==='list'){
     const sb = document.getElementById('searchBox');
-    if(sb) sb.addEventListener('input', e=>{ LIST_SEARCH = e.target.value; render(); setTimeout(()=>{const el=document.getElementById('searchBox'); if(el){el.focus(); el.selectionStart=el.selectionEnd=el.value.length;}},0); });
+    if(sb) sb.addEventListener('input', e=>{ LIST_SEARCH = e.target.value; refreshListResults(); });
     document.querySelectorAll('[data-filter]').forEach(el=>{
       el.addEventListener('click', ()=>{ LIST_FILTER = el.dataset.filter; render(); });
     });
