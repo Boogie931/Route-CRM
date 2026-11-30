@@ -278,6 +278,29 @@ const GOOGLE_OAUTH_CLIENT_ID = "635214103828-dhbaml80eagi2njrvghoqq8lsum13662.ap
 const ALLOWED_EMAILS = ["jeremy@feistpos.com", "justin@feistpos.com"];
 const FIREBASE_CONFIGURED = firebaseConfig.apiKey !== "PASTE_ME" && GOOGLE_OAUTH_CLIENT_ID.indexOf("PASTE_ME") !== 0;
 
+/* ---------- business categories & cities (Category/City fields + filters) ---------- */
+const CATEGORIES = ["Restaurant","Retail","Specialty Shop","Service/Repair","Dental","Vision","Medical","Coffee Shop"];
+const CITIES = ["Boise","Meridian","Garden City","Eagle","Star","Nampa","Caldwell","Middleton","Emmett","Kuna"];
+function categoryOptions(selectedValue){
+  let html = `<option value=""${selectedValue?'':' selected'}>Select a category…</option>`;
+  html += CATEGORIES.map(c=>`<option value="${escapeHtml(c)}"${selectedValue===c?' selected':''}>${escapeHtml(c)}</option>`).join('');
+  return html;
+}
+function cityOptions(selectedValue){
+  let html = `<option value=""${selectedValue?'':' selected'}>Select a city…</option>`;
+  html += CITIES.map(c=>`<option value="${escapeHtml(c)}"${selectedValue===c?' selected':''}>${escapeHtml(c)}</option>`).join('');
+  html += `<option value="__other__"${selectedValue==='__other__'?' selected':''}>Other…</option>`;
+  return html;
+}
+function categoryFilterOptions(selectedValue){
+  return `<option value=""${selectedValue?'':' selected'}>All categories</option>` +
+    CATEGORIES.map(c=>`<option value="${escapeHtml(c)}"${selectedValue===c?' selected':''}>${escapeHtml(c)}</option>`).join('');
+}
+function cityFilterOptions(selectedValue){
+  return `<option value=""${selectedValue?'':' selected'}>All cities</option>` +
+    CITIES.map(c=>`<option value="${escapeHtml(c)}"${selectedValue===c?' selected':''}>${escapeHtml(c)}</option>`).join('');
+}
+
 /* ---------- Firebase (lazy-loaded only once configured) ---------- */
 let fb = null; // {app, auth, db, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut, collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch}
 async function loadFirebase(){
@@ -703,6 +726,7 @@ function bizLedger(list){
       <div class="body">
         <div class="biz">${escapeHtml(b.businessName)}</div>
         <div class="meta">${escapeHtml(b.ownerName||'No owner listed')} · ${ACTION_LABEL[b.lastAction]||''}</div>
+        ${(b.category||b.city) ? `<div class="meta">${[b.category,b.city].filter(Boolean).map(escapeHtml).join(' · ')}</div>` : ''}
       </div>
       <div class="when">${urgencyChip(b)}</div>
     </div>
@@ -712,14 +736,18 @@ function bizLedger(list){
 /* ================= LIST ================= */
 let LIST_FILTER = 'all';
 let LIST_SEARCH = '';
+let LIST_CITY = '';
+let LIST_CATEGORY = '';
 function listResultsHtml(){
   let list = DATA.businesses.filter(b=>!b.queued);
   if(LIST_FILTER==='active') list = list.filter(b=>!b.closed);
   if(LIST_FILTER==='won') list = list.filter(b=>b.closed==='won');
   if(LIST_FILTER==='lost') list = list.filter(b=>b.closed==='lost');
+  if(LIST_CITY) list = list.filter(b=>b.city===LIST_CITY);
+  if(LIST_CATEGORY) list = list.filter(b=>b.category===LIST_CATEGORY);
   if(LIST_SEARCH){
     const q = LIST_SEARCH.toLowerCase();
-    list = list.filter(b=> (b.businessName+' '+(b.ownerName||'')).toLowerCase().includes(q));
+    list = list.filter(b=> (b.businessName+' '+(b.ownerName||'')+' '+(b.city||'')+' '+(b.category||'')).toLowerCase().includes(q));
   }
   list.sort((a,c)=> (a.nextFollowUp||'9999').localeCompare(c.nextFollowUp||'9999'));
   return list.length ? bizLedger(list) : `<div class="empty">No businesses match.</div>`;
@@ -729,6 +757,10 @@ function renderList(){
     <input class="search" type="text" placeholder="Search businesses…" id="searchBox" value="${escapeHtml(LIST_SEARCH)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     <div class="filter-row">
       ${['all','active','won','lost'].map(f=>`<button class="filter-pill ${LIST_FILTER===f?'on':''}" data-filter="${f}">${f[0].toUpperCase()+f.slice(1)}</button>`).join('')}
+    </div>
+    <div class="grid2" style="margin-bottom:12px;">
+      <select id="listCityFilter">${cityFilterOptions(LIST_CITY)}</select>
+      <select id="listCategoryFilter">${categoryFilterOptions(LIST_CATEGORY)}</select>
     </div>
     <div id="listResults">${listResultsHtml()}</div>
   `;
@@ -745,17 +777,31 @@ function refreshListResults(){
 }
 
 /* ================= TODAY (imported queue) ================= */
+let TODAY_CITY = '';
+let TODAY_CATEGORY = '';
 function renderToday(){
-  const queued = DATA.businesses.filter(b=>b.queued);
-  if(!queued.length){
+  const allQueued = DATA.businesses.filter(b=>b.queued);
+  if(!allQueued.length){
     return `<div class="empty">Nothing queued right now.<br><br>Go to <b>Backup</b> → <b>Import today's route</b> and paste in tonight's CSV to load your list here.</div>`;
   }
-  return `<div class="ledger">${queued.map(b=>`
+  let queued = allQueued;
+  if(TODAY_CITY) queued = queued.filter(b=>b.city===TODAY_CITY);
+  if(TODAY_CATEGORY) queued = queued.filter(b=>b.category===TODAY_CATEGORY);
+  const filterRow = `
+    <div class="grid2" style="margin-bottom:12px;">
+      <select id="todayCityFilter">${cityFilterOptions(TODAY_CITY)}</select>
+      <select id="todayCategoryFilter">${categoryFilterOptions(TODAY_CATEGORY)}</select>
+    </div>`;
+  if(!queued.length){
+    return filterRow + `<div class="empty">No queued stops match these filters.</div>`;
+  }
+  return filterRow + `<div class="ledger">${queued.map(b=>`
     <div class="row">
       <div class="bar" style="background:var(--accent)"></div>
       <div class="body" data-log-visit="${b.id}">
         <div class="biz">${escapeHtml(b.businessName)}</div>
         <div class="meta">${escapeHtml(b.address||'No address on file')}</div>
+        ${(b.category||b.city) ? `<div class="meta">${[b.category,b.city].filter(Boolean).map(escapeHtml).join(' · ')}</div>` : ''}
         ${b.notes ? `<div class="meta">${escapeHtml(b.notes)}</div>` : ''}
       </div>
       <div class="when" style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
@@ -769,7 +815,7 @@ function renderToday(){
 
 /* ================= ADD ================= */
 let ADD_DRAFT = null;
-function freshDraft(){ return {businessName:'', ownerName:'', address:'', phone:'', email:'', posSystem:'', processor:'', notes:'', staff:['']}; }
+function freshDraft(){ return {businessName:'', ownerName:'', address:'', city:'', _cityOther:false, category:'', phone:'', email:'', posSystem:'', processor:'', notes:'', staff:['']}; }
 function renderAdd(){
   if(!ADD_DRAFT) ADD_DRAFT = freshDraft();
   const d = ADD_DRAFT;
@@ -780,6 +826,11 @@ function renderAdd(){
       <input type="text" id="f_biz" value="${escapeHtml(d.businessName)}" placeholder="e.g. Riverside Diner">
       <label>Address</label>
       <input type="text" id="f_address" value="${escapeHtml(d.address)}" placeholder="e.g. 123 Main St, Meridian">
+      <label>City</label>
+      <select id="f_city">${cityOptions(d._cityOther ? '__other__' : d.city)}</select>
+      ${d._cityOther ? `<input type="text" id="f_city_other" value="${escapeHtml(d.city)}" placeholder="Type the city name" style="margin-top:8px;">` : ''}
+      <label>Category</label>
+      <select id="f_category">${categoryOptions(d.category)}</select>
       <label>Owner's name</label>
       <input type="text" id="f_owner" value="${escapeHtml(d.ownerName)}" placeholder="e.g. Maria Chen">
       <label>Phone</label>
@@ -829,6 +880,8 @@ function renderDetail(){
       <p class="owner">${escapeHtml(b.ownerName||'No owner name on file')}</p>
       ${urgencyChip(b)}
       <div class="kv"><span>Address</span><span>${escapeHtml(b.address||'—')}</span></div>
+      <div class="kv"><span>City</span><span>${escapeHtml(b.city||'—')}</span></div>
+      <div class="kv"><span>Category</span><span>${escapeHtml(b.category||'—')}</span></div>
       <div class="kv"><span>Phone</span><span>${escapeHtml(b.phone||'—')}</span></div>
       <div class="kv"><span>Email</span><span>${escapeHtml(b.email||'—')}</span></div>
       <div class="kv"><span>POS system</span><span>${escapeHtml(b.posSystem||'—')}</span></div>
@@ -941,6 +994,7 @@ function bindViewHandlers(){
       if(!b) return;
       ADD_DRAFT = {
         businessName:b.businessName, address:b.address||'', ownerName:b.ownerName||'',
+        city:b.city||'', _cityOther: !!(b.city && !CITIES.includes(b.city)), category:b.category||'',
         phone:b.phone||'', email:b.email||'', posSystem:b.posSystem||'', processor:b.processor||'',
         notes:b.notes||'', staff:[''], _queuedId:b.id
       };
@@ -956,17 +1010,36 @@ function bindViewHandlers(){
     });
   });
 
+  if(VIEW==='today'){
+    const todayCityF = document.getElementById('todayCityFilter');
+    if(todayCityF) todayCityF.addEventListener('change', e=>{ TODAY_CITY = e.target.value; render(); });
+    const todayCatF = document.getElementById('todayCategoryFilter');
+    if(todayCatF) todayCatF.addEventListener('change', e=>{ TODAY_CATEGORY = e.target.value; render(); });
+  }
+
   if(VIEW==='list'){
     const sb = document.getElementById('searchBox');
     if(sb) sb.addEventListener('input', e=>{ LIST_SEARCH = e.target.value; refreshListResults(); });
     document.querySelectorAll('[data-filter]').forEach(el=>{
       el.addEventListener('click', ()=>{ LIST_FILTER = el.dataset.filter; render(); });
     });
+    const cityF = document.getElementById('listCityFilter');
+    if(cityF) cityF.addEventListener('change', e=>{ LIST_CITY = e.target.value; render(); });
+    const catF = document.getElementById('listCategoryFilter');
+    if(catF) catF.addEventListener('change', e=>{ LIST_CATEGORY = e.target.value; render(); });
   }
 
   if(VIEW==='add'){
     document.getElementById('f_biz').addEventListener('input', e=>ADD_DRAFT.businessName=e.target.value);
     document.getElementById('f_address').addEventListener('input', e=>ADD_DRAFT.address=e.target.value);
+    document.getElementById('f_city').addEventListener('change', e=>{
+      if(e.target.value==='__other__'){ ADD_DRAFT._cityOther=true; ADD_DRAFT.city=''; }
+      else { ADD_DRAFT._cityOther=false; ADD_DRAFT.city=e.target.value; }
+      render();
+    });
+    const fCityOther = document.getElementById('f_city_other');
+    if(fCityOther) fCityOther.addEventListener('input', e=>ADD_DRAFT.city=e.target.value);
+    document.getElementById('f_category').addEventListener('change', e=>ADD_DRAFT.category=e.target.value);
     document.getElementById('f_owner').addEventListener('input', e=>ADD_DRAFT.ownerName=e.target.value);
     document.getElementById('f_phone').addEventListener('input', e=>ADD_DRAFT.phone=e.target.value);
     document.getElementById('f_email').addEventListener('input', e=>ADD_DRAFT.email=e.target.value);
@@ -1033,6 +1106,8 @@ function saveNewVisit(){
   const fields = {
     businessName: d.businessName.trim(),
     address: d.address.trim(),
+    city: (d.city||'').trim(),
+    category: d.category||'',
     ownerName: d.ownerName.trim(),
     phone: d.phone.trim(),
     email: d.email.trim(),
@@ -1104,6 +1179,11 @@ function openEditModal(b){
       <input type="text" id="e_biz" value="${escapeHtml(b.businessName)}">
       <label>Address</label>
       <input type="text" id="e_address" value="${escapeHtml(b.address||'')}">
+      <label>City</label>
+      <select id="e_city">${cityOptions(b.city && !CITIES.includes(b.city) ? '__other__' : (b.city||''))}</select>
+      <input type="text" id="e_city_other" value="${escapeHtml(b.city && !CITIES.includes(b.city) ? b.city : '')}" placeholder="Type the city name" style="margin-top:8px; display:${b.city && !CITIES.includes(b.city) ? 'block' : 'none'};">
+      <label>Category</label>
+      <select id="e_category">${categoryOptions(b.category||'')}</select>
       <label>Owner's name</label>
       <input type="text" id="e_owner" value="${escapeHtml(b.ownerName||'')}">
       <label>Phone</label>
@@ -1124,11 +1204,19 @@ function openEditModal(b){
   document.body.appendChild(overlay);
   overlay.addEventListener('click', e=>{ if(e.target===overlay) overlay.remove(); });
   document.getElementById('cancelEditBtn').addEventListener('click', ()=>overlay.remove());
+  const eCity = document.getElementById('e_city');
+  const eCityOther = document.getElementById('e_city_other');
+  eCity.addEventListener('change', ()=>{
+    if(eCity.value==='__other__'){ eCityOther.style.display='block'; eCityOther.value=''; eCityOther.focus(); }
+    else { eCityOther.style.display='none'; eCityOther.value=''; }
+  });
   document.getElementById('saveEditBtn').addEventListener('click', ()=>{
     const name = document.getElementById('e_biz').value.trim();
     if(!name){ toast('Business name is required'); return; }
     b.businessName = name;
     b.address = document.getElementById('e_address').value.trim();
+    b.city = (eCity.value==='__other__' ? eCityOther.value : eCity.value).trim();
+    b.category = document.getElementById('e_category').value;
     b.ownerName = document.getElementById('e_owner').value.trim();
     b.phone = document.getElementById('e_phone').value.trim();
     b.email = document.getElementById('e_email').value.trim();
@@ -1355,9 +1443,12 @@ function importCsvRoute(){
   rows.forEach(r=>{
     const businessName = pick(r, ['business name','business','name']);
     if(!businessName) return;
-    const city = pick(r, ['city']);
+    const cityRaw = pick(r, ['city']);
     let address = pick(r, ['address','address (city)']);
-    if(city && !address.toLowerCase().includes(city.toLowerCase())) address = address ? address+', '+city : city;
+    if(cityRaw && !address.toLowerCase().includes(cityRaw.toLowerCase())) address = address ? address+', '+cityRaw : cityRaw;
+    const city = CITIES.find(c=>c.toLowerCase()===cityRaw.toLowerCase()) || cityRaw;
+    const categoryRaw = pick(r, ['category','type','business type']);
+    const category = CATEGORIES.find(c=>c.toLowerCase()===categoryRaw.toLowerCase()) || '';
     const contact = pick(r, ['contact info','contact','phone','email']);
     const owner = pick(r, ['owner/agent name','owner','owner/agent']);
     const notesParts = [pick(r,['note','notes'])];
@@ -1367,7 +1458,7 @@ function importCsvRoute(){
     if(existing.has(key)) return;
     existing.add(key);
     const biz = {
-      id: uid(), businessName, address, ownerName:'', phone:/\d{3}.*\d{4}/.test(contact)?contact:'',
+      id: uid(), businessName, address, city, category, ownerName:'', phone:/\d{3}.*\d{4}/.test(contact)?contact:'',
       email: contact.includes('@')?contact:'', posSystem:'', processor:'', notes,
       staff:[], firstContactDate:null, lastAction:null, hadMeeting:false, nextFollowUp:null,
       closed:null, meetingDateTime:null, queued:true, routeDate:today, undoStack:[], history:[]
