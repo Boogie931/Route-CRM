@@ -369,6 +369,7 @@ function attachSnapshotListener(){
     saveData();
     // If he's mid-search, update just the results instead of rebuilding the screen (which would close the keyboard).
     if(VIEW==='list' && document.activeElement && document.activeElement.id==='searchBox' && refreshListResults()) return;
+    if(VIEW==='today' && document.activeElement && document.activeElement.id==='todaySearchBox' && refreshTodayResults()) return;
     render();
   }, ()=>toast('Sync connection lost'));
 }
@@ -779,23 +780,21 @@ function refreshListResults(){
 /* ================= TODAY (imported queue) ================= */
 let TODAY_CITY = '';
 let TODAY_CATEGORY = '';
-function renderToday(){
-  const allQueued = DATA.businesses.filter(b=>b.queued);
-  if(!allQueued.length){
-    return `<div class="empty">Nothing queued right now.<br><br>Go to <b>Backup</b> → <b>Import today's route</b> and paste in tonight's CSV to load your list here.</div>`;
-  }
-  let queued = allQueued;
+let TODAY_SEARCH = '';
+let TODAY_SORT = 'route'; // 'route' = as imported, 'alpha' = A–Z by business name
+function todayResultsHtml(){
+  let queued = DATA.businesses.filter(b=>b.queued);
   if(TODAY_CITY) queued = queued.filter(b=>b.city===TODAY_CITY);
   if(TODAY_CATEGORY) queued = queued.filter(b=>b.category===TODAY_CATEGORY);
-  const filterRow = `
-    <div class="grid2" style="margin-bottom:12px;">
-      <select id="todayCityFilter">${cityFilterOptions(TODAY_CITY)}</select>
-      <select id="todayCategoryFilter">${categoryFilterOptions(TODAY_CATEGORY)}</select>
-    </div>`;
-  if(!queued.length){
-    return filterRow + `<div class="empty">No queued stops match these filters.</div>`;
+  if(TODAY_SEARCH){
+    const q = TODAY_SEARCH.toLowerCase();
+    queued = queued.filter(b=> (b.businessName+' '+(b.ownerName||'')+' '+(b.city||'')+' '+(b.category||'')).toLowerCase().includes(q));
   }
-  return filterRow + `<div class="ledger">${queued.map(b=>`
+  if(TODAY_SORT==='alpha') queued = [...queued].sort((a,c)=>a.businessName.localeCompare(c.businessName));
+  if(!queued.length){
+    return `<div class="empty">No queued stops match these filters.</div>`;
+  }
+  return `<div class="ledger">${queued.map(b=>`
     <div class="row">
       <div class="bar" style="background:var(--accent)"></div>
       <div class="body" data-log-visit="${b.id}">
@@ -811,6 +810,51 @@ function renderToday(){
     </div>
   `).join('')}</div>
   <p class="note" style="margin-top:12px;">Tap a business name to log the visit once you've stopped in.</p>`;
+}
+function renderToday(){
+  const allQueued = DATA.businesses.filter(b=>b.queued);
+  if(!allQueued.length){
+    return `<div class="empty">Nothing queued right now.<br><br>Go to <b>Backup</b> → <b>Import today's route</b> and paste in tonight's CSV to load your list here.</div>`;
+  }
+  return `
+    <input class="search" type="text" placeholder="Search today's stops…" id="todaySearchBox" value="${escapeHtml(TODAY_SEARCH)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    <div class="filter-row">
+      ${[['route','Route order'],['alpha','A–Z']].map(([v,label])=>`<button class="filter-pill ${TODAY_SORT===v?'on':''}" data-today-sort="${v}">${label}</button>`).join('')}
+    </div>
+    <div class="grid2" style="margin-bottom:12px;">
+      <select id="todayCityFilter">${cityFilterOptions(TODAY_CITY)}</select>
+      <select id="todayCategoryFilter">${categoryFilterOptions(TODAY_CATEGORY)}</select>
+    </div>
+    <div id="todayResults">${todayResultsHtml()}</div>
+  `;
+}
+// Redraw only the results under the search box, so the box (and the phone keyboard) stays put while typing.
+function refreshTodayResults(){
+  const box = document.getElementById('todayResults');
+  if(!box) return false;
+  box.innerHTML = todayResultsHtml();
+  box.querySelectorAll('[data-log-visit]').forEach(el=>{
+    el.addEventListener('click', ()=>{
+      const b = DATA.businesses.find(x=>x.id===el.dataset.logVisit);
+      if(!b) return;
+      ADD_DRAFT = {
+        businessName:b.businessName, address:b.address||'', ownerName:b.ownerName||'',
+        city:b.city||'', _cityOther: !!(b.city && !CITIES.includes(b.city)), category:b.category||'',
+        phone:b.phone||'', email:b.email||'', posSystem:b.posSystem||'', processor:b.processor||'',
+        notes:b.notes||'', staff:[''], _queuedId:b.id
+      };
+      VIEW='add'; render();
+    });
+  });
+  box.querySelectorAll('[data-skip-queued]').forEach(el=>{
+    el.addEventListener('click', (ev)=>{
+      ev.stopPropagation();
+      DATA.businesses = DATA.businesses.filter(b=>b.id!==el.dataset.skipQueued);
+      deleteBusinessRemote(el.dataset.skipQueued);
+      saveData(); render(); toast('Removed from today\'s route');
+    });
+  });
+  return true;
 }
 
 /* ================= ADD ================= */
@@ -1015,6 +1059,11 @@ function bindViewHandlers(){
     if(todayCityF) todayCityF.addEventListener('change', e=>{ TODAY_CITY = e.target.value; render(); });
     const todayCatF = document.getElementById('todayCategoryFilter');
     if(todayCatF) todayCatF.addEventListener('change', e=>{ TODAY_CATEGORY = e.target.value; render(); });
+    const todaySb = document.getElementById('todaySearchBox');
+    if(todaySb) todaySb.addEventListener('input', e=>{ TODAY_SEARCH = e.target.value; refreshTodayResults(); });
+    document.querySelectorAll('[data-today-sort]').forEach(el=>{
+      el.addEventListener('click', ()=>{ TODAY_SORT = el.dataset.todaySort; render(); });
+    });
   }
 
   if(VIEW==='list'){
